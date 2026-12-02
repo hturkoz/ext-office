@@ -1,12 +1,12 @@
 {
-    "name": "espocrm/ext-{@nameHyphen}",
+    "name": "espocrm/ext-office",
     "require": {
         "php": ">=8.3"
     },
     "autoload-dev": {
         "psr-4": {
-            "Espo\\Modules\\{@name}\\": "src/files/custom/Espo/Modules/{@name}",
-            "tests\\unit\\Espo\\Modules\\{@name}\\": "tests/unit/Espo/Modules/{@name}"
+            "Espo\\Modules\\ExtOffice\\": "src/files/custom/Espo/Modules/ExtOffice",
+            "tests\\unit\\Espo\\Modules\\ExtOffice\\": "tests/unit/Espo/Modules/ExtOffice"
         }
     },
     "require-dev": {

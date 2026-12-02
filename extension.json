@@ -1,9 +1,9 @@
 {
-    "module": "{@name}",
-    "name": "{@nameLabel}",
-    "description": "{@description}",
-    "author": "{@author}",
-    "bundled": {@bundled},
+    "module": "ExtOffice",
+    "name": "ext-office",
+    "description": "extention office.",
+    "author": "Hanefi Turkoz",
+    "bundled": true,
     "acceptableVersions": [
         ">=9.3.0"
     ],
