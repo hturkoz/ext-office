@@ -7,12 +7,14 @@ use DOMElement;
 use DOMNode;
 use DOMXPath;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Log;
 use Espo\Modules\ExtOffice\Tools\Office\Engine;
 use Espo\ORM\Entity;
 use Espo\Tools\Pdf\Data;
 use Espo\Tools\Pdf\Dompdf\HtmlComposer;
 use Espo\Tools\Pdf\Params;
 use Espo\Tools\Pdf\Template;
+use PhpOffice\PhpWord\Element\AbstractContainer;
 use PhpOffice\PhpWord\Element\Table;
 use PhpOffice\PhpWord\Element\Section;
 use PhpOffice\PhpWord\IOFactory;
@@ -38,6 +40,10 @@ use ZipArchive;
 class WordEngine implements Engine
 {
     private const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    private const VML_NS = 'urn:schemas-microsoft-com:vml';
+
+    /** The default left + right margins of a Word cell, in twips. */
+    private const CELL_PADDING = 216;
 
     /** Replaces the page number tag of the header / footer, until it is turned into a Word field. */
     private const PAGE_NUMBER_TOKEN = '%%PAGE_NUMBER%%';
@@ -50,6 +56,7 @@ class WordEngine implements Engine
         private HtmlComposer $htmlComposer,
         private HtmlNormalizer $htmlNormalizer,
         private Config $config,
+        private Log $log,
     ) {}
 
     public function print(Template $template, Entity $entity, Params $params, Data $data): string
@@ -62,14 +69,44 @@ class WordEngine implements Engine
 
         // Without escaping, a "&" or a "<" in the data makes the document invalid.
         $previousEscaping = Settings::isOutputEscapingEnabled();
+        $previousTempDir = Settings::getTempDir();
+
+        // PhpWord writes a file for every image and never removes it: a directory of its own.
+        $tempDir = $this->createTempDir();
 
         Settings::setOutputEscapingEnabled(true);
+        Settings::setTempDir($tempDir);
 
         try {
             return $this->build($template, $headHtml, $headerFooterHtml, $mainHtml);
         } finally {
             Settings::setOutputEscapingEnabled($previousEscaping);
+            Settings::setTempDir($previousTempDir);
+
+            $this->removeTempDir($tempDir);
         }
+    }
+
+    private function createTempDir(): string
+    {
+        $path = sys_get_temp_dir() . '/espo-office-' . bin2hex(random_bytes(8));
+
+        if (!mkdir($path, 0700) && !is_dir($path)) {
+            throw new RuntimeException("Could not create a temp directory.");
+        }
+
+        return $path;
+    }
+
+    private function removeTempDir(string $path): void
+    {
+        foreach (glob($path . '/*') ?: [] as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
+
+        @rmdir($path);
     }
 
     private function build(Template $template, string $headHtml, string $headerFooterHtml, string $mainHtml): string
@@ -92,7 +129,16 @@ class WordEngine implements Engine
 
         $section = $phpWord->addSection($this->getSectionOptions($template));
 
-        $this->addHeaderAndFooter($section, $headerFooterHtml, $css);
+        $sectionStyle = $section->getStyle();
+
+        $contentWidth = (int) ($sectionStyle->getPageSizeW()
+            - $sectionStyle->getMarginLeft()
+            - $sectionStyle->getMarginRight());
+
+        // The width available for the images, in pixels (1 px = 15 twips).
+        $imageWidth = (int) floor($contentWidth / 15);
+
+        $this->addHeaderAndFooter($section, $headerFooterHtml, $css, $imageWidth);
 
         $chunks = preg_split(self::PAGE_BREAK_PATTERN, $mainHtml) ?: [$mainHtml];
 
@@ -101,25 +147,74 @@ class WordEngine implements Engine
                 $section->addPageBreak();
             }
 
-            $html = $this->htmlNormalizer->normalize($chunk, $css);
+            $html = $this->htmlNormalizer->normalize($chunk, $css, $imageWidth);
 
             if ($html === '') {
                 continue;
             }
 
-            // Preserve the white spaces: otherwise "<b>a</b> <i>b</i>" loses its space.
-            Html::addHtml($section, $html, false, true);
+            $this->addHtml($section, $html);
         }
 
         $this->prepareTables($section->getElements());
 
-        $sectionStyle = $section->getStyle();
-
-        $contentWidth = (int) ($sectionStyle->getPageSizeW()
-            - $sectionStyle->getMarginLeft()
-            - $sectionStyle->getMarginRight());
-
         return $this->write($phpWord, $contentWidth);
+    }
+
+    /**
+     * Converts an HTML to elements. A content that PhpWord cannot convert must not make the whole
+     * document fail: what was added of it is removed, and its text is added instead.
+     */
+    private function addHtml(AbstractContainer $container, string $html): void
+    {
+        $count = $container->countElements();
+
+        try {
+            // Preserve the white spaces: otherwise "<b>a</b> <i>b</i>" loses its space.
+            Html::addHtml($container, $html, false, true);
+        } catch (\Throwable $e) {
+            $this->log->warning("Print to Word: a part of the template could not be converted, " .
+                "only its text is printed. " . $e->getMessage());
+
+            if (!$this->removeElementsAfter($container, $count)) {
+                return;
+            }
+
+            foreach ($this->toLines($html) as $line) {
+                $container->addText($line);
+            }
+        }
+    }
+
+    /**
+     * @return bool False if the elements could not be removed (the text is then not added twice).
+     */
+    private function removeElementsAfter(AbstractContainer $container, int $count): bool
+    {
+        if (!property_exists(AbstractContainer::class, 'elements')) {
+            return false;
+        }
+
+        \Closure::bind(function () use ($count): void {
+            /** @noinspection PhpUndefinedFieldInspection */
+            $this->elements = array_slice($this->elements, 0, $count);
+        }, $container, AbstractContainer::class)();
+
+        return true;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function toLines(string $html): array
+    {
+        $html = (string) preg_replace('#</?(br|p|div|tr|li|h[1-6]|table)\b[^>]*>#i', "\n", $html);
+        $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+        return array_values(array_filter(
+            array_map(fn ($line) => trim((string) preg_replace('/[ \t]+/', ' ', $line)), explode("\n", $text)),
+            fn ($line) => $line !== ''
+        ));
     }
 
     /**
@@ -183,20 +278,21 @@ class WordEngine implements Engine
      * The header and the footer are rendered by the core (<header>...</header><footer>...</footer>),
      * only if the template prints them.
      */
-    private function addHeaderAndFooter(Section $section, string $headerFooterHtml, string $css): void
+    private function addHeaderAndFooter(Section $section, string $headerFooterHtml, string $css, int $imageWidth): void
     {
         $tag = '<span class="page-number"></span>';
 
         if (preg_match('#<header>(.*?)</header>#s', $headerFooterHtml, $matches)) {
             $html = $this->htmlNormalizer->normalize(
                 str_replace($tag, self::PAGE_NUMBER_TOKEN, $matches[1]),
-                $css
+                $css,
+                $imageWidth
             );
 
             if ($html !== '') {
                 $header = $section->addHeader();
 
-                Html::addHtml($header, $html, false, true);
+                $this->addHtml($header, $html);
 
                 $this->prepareTables($header->getElements());
             }
@@ -205,13 +301,14 @@ class WordEngine implements Engine
         if (preg_match('#<footer>(.*?)</footer>#s', $headerFooterHtml, $matches)) {
             $html = $this->htmlNormalizer->normalize(
                 str_replace($tag, self::PAGE_NUMBER_TOKEN, $matches[1]),
-                $css
+                $css,
+                $imageWidth
             );
 
             if ($html !== '') {
                 $footer = $section->addFooter();
 
-                Html::addHtml($footer, $html, false, true);
+                $this->addHtml($footer, $html);
 
                 $this->prepareTables($footer->getElements());
             }
@@ -357,6 +454,7 @@ class WordEngine implements Engine
 
         $xpath = new DOMXPath($dom);
         $xpath->registerNamespace('w', self::WORD_NS);
+        $xpath->registerNamespace('v', self::VML_NS);
 
         foreach (iterator_to_array($xpath->query('//w:noWrap') ?: []) as $node) {
             $node->parentNode?->removeChild($node);
@@ -481,6 +579,7 @@ class WordEngine implements Engine
                 $index += $span;
 
                 $this->setCellWidth($dom, $xpath, $cell, $cellWidth);
+                $this->capImages($xpath, $cell, $cellWidth);
 
                 // Tables nested in the cell: relative to the cell.
                 foreach ($xpath->query('w:tbl', $cell) ?: [] as $nested) {
@@ -585,6 +684,42 @@ class WordEngine implements Engine
 
         return $node instanceof DOMElement ?
             max(1, (int) $node->getAttributeNS(self::WORD_NS, 'val')) : 1;
+    }
+
+    /**
+     * An image of a cell does not exceed the cell (the page width was applied before).
+     */
+    private function capImages(DOMXPath $xpath, DOMNode $cell, int $cellWidth): void
+    {
+        // 1 px = 15 twips.
+        $maxWidth = (int) floor(max(0, $cellWidth - self::CELL_PADDING) / 15);
+
+        if ($maxWidth <= 0) {
+            return;
+        }
+
+        foreach ($xpath->query('w:p/w:r/w:pict/v:shape', $cell) ?: [] as $shape) {
+            if (!$shape instanceof DOMElement) {
+                continue;
+            }
+
+            $style = $shape->getAttribute('style');
+
+            if (
+                !preg_match('/width:\s*([\d.]+)px/', $style, $width) ||
+                !preg_match('/height:\s*([\d.]+)px/', $style, $height) ||
+                (float) $width[1] <= $maxWidth
+            ) {
+                continue;
+            }
+
+            $newHeight = max(1, (int) round((float) $height[1] * $maxWidth / (float) $width[1]));
+
+            $style = (string) preg_replace('/width:\s*[\d.]+px/', 'width:' . $maxWidth . 'px', $style, 1);
+            $style = (string) preg_replace('/height:\s*[\d.]+px/', 'height:' . $newHeight . 'px', $style, 1);
+
+            $shape->setAttribute('style', $style);
+        }
     }
 
     private function setCellWidth(DOMDocument $dom, DOMXPath $xpath, DOMNode $cell, int $width): void

@@ -17,9 +17,13 @@ use DOMXPath;
  *   Supported selectors: tag, .class, #id, tag.class, descendant ("a b"), and comma lists.
  * - Translates standard CSS to the notation PhpWord expects:
  *   "border: 1px solid #ccc" -> "border: 1px #CCCCCC solid", "#abc" -> "#AABBCC".
+ * - Makes the images usable (see ImageProcessor).
+ * - Turns into text the tables that PhpWord cannot place (e.g. in a list item), as it would fail.
  */
 class HtmlNormalizer
 {
+    public function __construct(private ImageProcessor $imageProcessor) {}
+
     /**
      * The CSS of all <style> blocks of the HTML.
      */
@@ -56,8 +60,9 @@ class HtmlNormalizer
 
     /**
      * @param string $css A CSS to apply in addition to the <style> blocks of the HTML.
+     * @param int $maxImageWidth The available width for the images, in pixels (0: no limit).
      */
-    public function normalize(string $html, string $css = ''): string
+    public function normalize(string $html, string $css = '', int $maxImageWidth = 0): string
     {
         if (trim($html) === '') {
             return '';
@@ -79,7 +84,11 @@ class HtmlNormalizer
             $this->inlineCss($dom, $css);
         }
 
+        $this->flattenUnsupportedTables($dom);
+
         $this->translateStyles($dom);
+
+        $this->imageProcessor->process($dom, $maxImageWidth);
 
         $body = $dom->getElementsByTagName('body')->item(0);
 
@@ -94,6 +103,62 @@ class HtmlNormalizer
         }
 
         return $output;
+    }
+
+    /**
+     * PhpWord fails on a table inside a list item, a link, a span, a heading, etc.
+     * Such a table becomes lines of text: the cells of a row are separated with " | ".
+     */
+    private function flattenUnsupportedTables(DOMDocument $dom): void
+    {
+        $containers = [
+            'li', 'span', 'a', 'b', 'strong', 'i', 'em', 'u', 'sup', 'sub', 'font', 'small',
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        ];
+
+        // From the innermost table, so that the nested ones are handled first.
+        $tables = array_reverse(iterator_to_array($dom->getElementsByTagName('table')));
+
+        foreach ($tables as $table) {
+            if (!$table instanceof DOMElement || !$table->parentNode) {
+                continue;
+            }
+
+            $unsupported = false;
+
+            for ($parent = $table->parentNode; $parent instanceof DOMElement; $parent = $parent->parentNode) {
+                if (in_array($parent->localName, ['td', 'th', 'body'])) {
+                    break;
+                }
+
+                if (in_array($parent->localName, $containers)) {
+                    $unsupported = true;
+
+                    break;
+                }
+            }
+
+            if (!$unsupported) {
+                continue;
+            }
+
+            $span = $dom->createElement('span');
+
+            foreach ($table->getElementsByTagName('tr') as $row) {
+                $cells = [];
+
+                foreach ($row->childNodes as $cell) {
+                    if ($cell instanceof DOMElement && in_array($cell->localName, ['td', 'th'])) {
+                        $cells[] = trim((string) preg_replace('/\s+/', ' ', $cell->textContent));
+                    }
+                }
+
+                $span->appendChild($dom->createElement('br'));
+                $span->appendChild($dom->createTextNode(implode(' | ', array_filter($cells, fn ($c) => $c !== ''))));
+            }
+
+            $table->parentNode->replaceChild($span, $table);
+        }
     }
 
     private function load(string $html): DOMDocument
