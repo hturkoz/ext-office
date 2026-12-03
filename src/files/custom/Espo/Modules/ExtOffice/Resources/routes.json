@@ -1,1 +1,8 @@
-[]
+[
+    {
+        "route": "/Office/print",
+        "method": "post",
+        "actionClassName": "Espo\\Modules\\ExtOffice\\Api\\PostPrint"
+    }
+]
+

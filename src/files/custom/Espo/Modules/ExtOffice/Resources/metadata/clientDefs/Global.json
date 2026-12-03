@@ -1,0 +1,7 @@
+{
+    "viewSetupHandlers": {
+        "record/detail": [
+            "ext-office:handlers/record/detail/office-handler"
+        ]
+    }
+}

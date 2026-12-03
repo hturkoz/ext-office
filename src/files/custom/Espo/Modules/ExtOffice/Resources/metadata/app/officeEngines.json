@@ -1,0 +1,7 @@
+{
+    "Word": {
+        "implementationClassName": "Espo\\Modules\\ExtOffice\\Tools\\Office\\Word\\WordEngine",
+        "extension": "docx",
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    }
+}

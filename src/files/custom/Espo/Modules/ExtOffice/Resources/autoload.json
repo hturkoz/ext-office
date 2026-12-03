@@ -1,0 +1,6 @@
+{
+    "psr-4": {
+        "PhpOffice\\PhpWord\\": "custom/Espo/Modules/ExtOffice/vendor/phpoffice/phpword/src/PhpWord",
+        "PhpOffice\\Math\\": "custom/Espo/Modules/ExtOffice/vendor/phpoffice/math/src/Math"
+    }
+}
