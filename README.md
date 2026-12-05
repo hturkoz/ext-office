@@ -1,4 +1,4 @@
-# Template repository for EspoCRM extensions : ext-office – Print-to-Word
+# EspoCRM extensions : ext-office – Print-to-Word
 
 **Generate and export your EspoCRM records directly to Microsoft Word (.docx).**
 
