@@ -21,13 +21,13 @@ With Print-to-Word, users can transform their CRM data into editable Word docume
 
 EspoCRM already provides a convenient way to generate PDF documents from CRM records. However, PDF documents are primarily intended for distribution and viewing, rather than further editing.
 
-ExtOffice extends this capability by introducing Word document generation, giving users greater flexibility when working with CRM-generated documents.
+ext-office extends this capability by introducing Word document generation, giving users greater flexibility when working with CRM-generated documents.
 
 Whether you need to prepare business proposals, customer documents, reports, correspondence or other business-related documents, Print-to-Word makes the process faster and more efficient.
 
 ### Compatibility
 
-- EspoCRM
+- EspoCRM >= v10 
 - Microsoft Word (.docx)
 - Compatible office suites such as LibreOffice
 
