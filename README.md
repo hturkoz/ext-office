@@ -36,4 +36,4 @@ Whether you need to prepare business proposals, customer documents, reports, cor
 
 ## License
 
-Change the license in `LICENSE` file.
+See the license in `LICENSE` file.
